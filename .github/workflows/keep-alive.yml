@@ -1,0 +1,48 @@
+name: keep-alive
+
+# Пингует /health бэкенда SkinCoach, чтобы Render free-инстанс не засыпал
+# (после ~15 мин простоя он спит → первый запрос ждёт ~50с холодного старта).
+# /health не вызывает OpenAI — пинг бесплатен по токенам.
+#
+# Репозиторий ПУБЛИЧНЫЙ → GitHub Actions безлимитны и бесплатны. На приватном
+# репо free-лимит 2000 мин/мес физически не покрывает интервал <15 мин, поэтому
+# keep-alive вынесен сюда из основного (приватного) репозитория.
+# Секретов нет: пингуемый URL и так публичный.
+
+on:
+  schedule:
+    - cron: '*/10 * * * *' # каждые 10 минут (Render спит после 15 мин простоя)
+  workflow_dispatch: {} # ручной запуск из вкладки Actions
+
+permissions: {} # воркфлоу ничего не читает/пишет в репозиторий
+
+concurrency:
+  group: keep-alive
+  cancel-in-progress: false # не убивать идущий пинг новым расписанием
+
+jobs:
+  ping:
+    name: Ping /health
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Ping /health (retry x3, cold-start tolerant)
+        env:
+          # Переопределяется repo-переменной vars.KEEPALIVE_URL (если задана),
+          # иначе пингуется живой бэкенд по умолчанию.
+          KEEPALIVE_URL: ${{ vars.KEEPALIVE_URL }}
+        run: |
+          URL="${KEEPALIVE_URL:-https://skincoach-backend.onrender.com/health}"
+          echo "Pinging $URL"
+          code=000
+          for attempt in 1 2 3; do
+            code=$(curl -sS -m 90 -o /tmp/body -w '%{http_code}' "$URL" || echo 000)
+            echo "Attempt $attempt -> HTTP $code"
+            [ "$code" = "200" ] && break
+            sleep 15
+          done
+          echo "--- response body ---"
+          cat /tmp/body 2>/dev/null || true
+          echo
+          test "$code" = "200"
